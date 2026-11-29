@@ -209,9 +209,10 @@ class BackupService {
       final date = DateTime.tryParse(r[1]) ?? DateTime.now();
       final accountId = r[2];
       final categoryId = r[3];
-      final type = r[4].toLowerCase() == 'income'
-          ? TransactionType.income
-          : TransactionType.expense;
+      final type = TransactionType.values.firstWhere(
+        (v) => v.name == r[4].toLowerCase(),
+        orElse: () => TransactionType.expense,
+      );
       final amount = double.tryParse(r[5]) ?? 0.0;
       final sub = r[6].isEmpty ? null : r[6];
       final note = r[7].isEmpty ? null : r[7];

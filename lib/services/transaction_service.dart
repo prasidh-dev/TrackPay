@@ -1,5 +1,6 @@
 import 'package:hive/hive.dart';
 import 'package:trackpay/models/transaction.dart';
+import 'sheet_sync.dart';
 
 class TransactionService {
   static const String boxName = "transactions";
@@ -31,16 +32,18 @@ class TransactionService {
   static Future<void> addTransaction(Transaction transaction) async {
     final box = await openBox();
     await box.put(transaction.id, transaction);
+    SheetSync.instance.changed();
   }
 
   static Future<void> updateTransaction(Transaction transaction) async {
     final box = await openBox();
     await box.put(transaction.id, transaction);
+    SheetSync.instance.changed();
   }
 
   static Future<void> deleteTransaction(String id) async {
     final box = await openBox();
     await box.delete(id);
+    SheetSync.instance.changed();
   }
-
 }

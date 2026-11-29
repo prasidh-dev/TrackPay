@@ -8,4 +8,7 @@ enum TransactionType {
   income,
   @HiveField(1)
   expense,
+  /// Money moved into investments (mutual funds, stocks, gold…). Leaves the account, but is not spending.
+  @HiveField(2)
+  investment,
 }

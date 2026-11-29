@@ -8,8 +8,6 @@ import 'package:trackpay/services/account_service.dart';
 import 'package:trackpay/services/category_service.dart';
 import 'package:trackpay/services/budget_service.dart';
 import 'package:trackpay/services/transaction_service.dart';
-import 'package:trackpay/models/transaction_type.dart';
-import 'package:downloads_path_provider_28/downloads_path_provider_28.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 
@@ -88,8 +86,8 @@ class ExportService {
       }
       throw Exception('Storage permission denied');
     }
-    final downloadsDir = await DownloadsPathProvider.downloadsDirectory;
-    final dirPath = downloadsDir?.path ?? '/storage/emulated/0/Download';
+    // the phone's public Downloads folder (what the old downloads_path_provider returned)
+    const dirPath = '/storage/emulated/0/Download';
     final dir = Directory(dirPath);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
@@ -154,7 +152,7 @@ class ExportService {
         t.date.toIso8601String(),
         t.accountId,
         t.categoryId,
-        t.transactionType == TransactionType.income ? 'income' : 'expense',
+        t.transactionType.name,
         t.amount,
         t.subCategoryName ?? '',
         t.note ?? '',
@@ -196,7 +194,7 @@ class ExportService {
     final data = transactions.map((t) {
       return [
         t.date.toIso8601String(),
-        t.transactionType == TransactionType.income ? 'income' : 'expense',
+        t.transactionType.name,
         t.amount.toStringAsFixed(2),
         t.accountId,
         t.categoryId,

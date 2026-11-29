@@ -1,9 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:uuid/uuid.dart';
 
-import '../accounts/add_account_screen.dart';
+import '../../models/account.dart';
+import '../../providers/account_provider.dart';
+import '../../providers/settings_provider.dart';
+import '../../services/account_service.dart';
+import '../../ui/kit.dart';
+import '../dashboard/dashboard_screen.dart';
 
+/// One-screen setup: your name and where you keep money. Everything else can wait.
 class WelcomeScreen extends ConsumerStatefulWidget {
   const WelcomeScreen({super.key});
 
@@ -12,88 +19,121 @@ class WelcomeScreen extends ConsumerStatefulWidget {
 }
 
 class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
-  final TextEditingController nameController = TextEditingController();
+  final name = TextEditingController();
+  final options = ['Cash', 'Kotak Bank', 'Karnataka Bank', 'HDFC Bank', 'SBI', 'UPI wallet'];
+  final picked = <String>{'Cash'};
+  bool busy = false;
 
   @override
   void dispose() {
-    nameController.dispose();
+    name.dispose();
     super.dispose();
   }
 
-      void _saveNameAndContinue() async {
-        String name = nameController.text.trim();
+  Future<void> _addOwn() async {
+    final c = TextEditingController();
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add account'),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(hintText: 'e.g. Axis Bank'),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Add')),
+        ],
+      ),
+    );
+    if (v == null || v.isEmpty) return;
+    setState(() {
+      if (!options.contains(v)) options.add(v);
+      picked.add(v);
+    });
+  }
 
-        // Default to "User" only if empty
-        if (name.isEmpty) name = "User";
-
-        // Open box
-        final box = await Hive.openBox('user');
-
-        // Save the name
-        await box.put('name', name);
-
-        // Navigate
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const AddAccountScreen()),
-        );
-      }
+  Future<void> _start() async {
+    if (picked.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pick at least one place you keep money')));
+      return;
+    }
+    setState(() => busy = true);
+    final n = name.text.trim().isEmpty ? 'User' : name.text.trim();
+    await (await Hive.openBox('user')).put('name', n);
+    ref.read(settingsProvider.notifier).updateUserName(n);
+    final existing = (await AccountService.getAccounts()).map((a) => a.accountName.toLowerCase()).toSet();
+    const uuid = Uuid();
+    for (final p in options.where(picked.contains)) {
+      if (existing.contains(p.toLowerCase())) continue;
+      await AccountService.addAccount(Account(id: uuid.v4(), accountName: p));
+    }
+    await ref.read(accountNotifierProvider.notifier).loadAccounts();
+    if (!mounted) return;
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final cs = context.cs;
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  "Welcome to TrackPay",
-                  style: textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
-                  textAlign: TextAlign.center,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Container(
+                width: 72,
+                height: 72,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(22),
+                  gradient: const LinearGradient(colors: [Color(0xFF0E9F6E), Color(0xFF065F46)]),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  "A simple, minimal way to track your money.",
-                  style: textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 32),
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(
-                    labelText: "Enter your name (optional)",
-                  ),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: _saveNameAndContinue,
-                    child: const Text("Continue"),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () async {
-                    // Default name if user skips
-                    final box = await Hive.openBox('user');
-                    await box.put('name', 'User');
-
-                    // Navigate to Add Account Screen
-                    Navigator.pushReplacement(
-                      context,
-                      MaterialPageRoute(builder: (_) => const AddAccountScreen()),
-                    );
-                  },
-                  child: const Text("Skip"),
-                ),
-              ],
+                child: const Icon(Icons.account_balance_wallet_rounded, color: Colors.white, size: 36),
+              ),
             ),
+            const SizedBox(height: 24),
+            const Text('Know where your\nmoney goes.', style: TextStyle(fontSize: 32, fontWeight: FontWeight.w900, height: 1.15, letterSpacing: -.8)),
+            const SizedBox(height: 10),
+            Text('Add in seconds, even from other apps: just shake your phone.',
+                style: TextStyle(fontSize: 15.5, color: cs.onSurfaceVariant, height: 1.4)),
+            const SizedBox(height: 32),
+            Text('Your name', style: TextStyle(fontWeight: FontWeight.w800, color: cs.onSurfaceVariant)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: name,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(hintText: 'Optional', prefixIcon: Icon(Icons.person_outline_rounded)),
+            ),
+            const SizedBox(height: 26),
+            Text('Where do you keep money?', style: TextStyle(fontWeight: FontWeight.w800, color: cs.onSurfaceVariant)),
+            const SizedBox(height: 4),
+            Text('Pick all that apply. You can change these later.', style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final o in options)
+                FilterChip(
+                  avatar: Icon(o == 'Cash' ? Icons.payments_rounded : Icons.account_balance_rounded, size: 18),
+                  label: Text(o),
+                  selected: picked.contains(o),
+                  onSelected: (on) => setState(() => on ? picked.add(o) : picked.remove(o)),
+                ),
+              ActionChip(avatar: const Icon(Icons.add_rounded, size: 18), label: const Text('Other'), onPressed: _addOwn),
+            ]),
+          ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+          child: FilledButton(
+            onPressed: busy ? null : _start,
+            child: busy ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)) : const Text('Get started'),
           ),
         ),
       ),

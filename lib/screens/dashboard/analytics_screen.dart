@@ -6,6 +6,7 @@ import '../../models/transaction_type.dart';
 import '../../providers/category_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/transaction_provider.dart';
+import '../../ui/kit.dart' show money;
 
 class AnalyticsScreen extends ConsumerStatefulWidget {
   final DateTime? initialMonth;
@@ -88,17 +89,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     final totalExpenseForShare =
         expenseByCategory.values.fold<double>(0, (s, v) => s + v);
 
-    String formatCurrency(double value) {
-      final code = settings.currency.isNotEmpty ? settings.currency : 'INR';
-      final symbol = switch (code.toUpperCase()) {
-        'INR' => '₹',
-        'USD' => '\$',
-        'EUR' => '€',
-        'GBP' => '£',
-        _ => '$code ',
-      };
-      return '$symbol${value.toStringAsFixed(2)}';
-    }
+    String formatCurrency(double value) => money(value, settings.currency);
 
     String monthLabel(DateTime date) {
       const monthNames = [
