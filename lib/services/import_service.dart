@@ -53,34 +53,65 @@ class ImportService {
       return c.id;
     }
 
-    var added = 0, skipped = 0;
+    // starting balances (what each account held on the first day you track)
+    for (final m in (data['accounts'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      final name = m['name'] as String;
+      final opening = (m['openingBalance'] as num?)?.toDouble() ?? 0;
+      final i = accounts.indexWhere((a) => a.accountName.toLowerCase() == name.toLowerCase());
+      final a = Account(id: i < 0 ? uuid.v4() : accounts[i].id, accountName: i < 0 ? name : accounts[i].accountName, openingBalance: opening);
+      if (i < 0) {
+        await AccountService.addAccount(a);
+        accounts.add(a);
+      } else {
+        await AccountService.updateAccount(a);
+        accounts[i] = a;
+      }
+    }
+
+    var added = 0, updated = 0;
     for (final m in (data['transactions'] as List? ?? []).cast<Map<String, dynamic>>()) {
       final id = m['id'] as String;
-      if (existingIds.contains(id)) {
-        skipped++;
-        continue;
-      }
+      // same id again: the file's version replaces it (so a corrected file can be imported again)
+      existingIds.contains(id) ? updated++ : added++;
       final sub = (m['sub'] as String?)?.trim();
+      final type = TransactionType.values.firstWhere((v) => v.name == m['type'], orElse: () => TransactionType.expense);
+      final transfer = type == TransactionType.transfer;
       await TransactionService.addTransaction(Transaction(
         id: id,
         date: DateTime.parse(m['date'] as String),
-        transactionType: TransactionType.values.firstWhere((v) => v.name == m['type'], orElse: () => TransactionType.expense),
+        transactionType: type,
         amount: (m['amount'] as num).toDouble(),
         accountId: await accountId(m['account'] as String),
-        categoryId: await categoryId(m['category'] as String, sub?.isEmpty ?? true ? null : sub),
-        subCategoryName: sub?.isEmpty ?? true ? null : sub,
+        categoryId: transfer ? '' : await categoryId(m['category'] as String, sub?.isEmpty ?? true ? null : sub),
+        subCategoryName: transfer || (sub?.isEmpty ?? true) ? null : sub,
         note: m['note'] as String?,
+        toAccountId: transfer ? await accountId(m['to'] as String) : null,
+        details: (m['details'] as String?)?.trim().isEmpty ?? true ? null : (m['details'] as String).trim(),
       ));
-      added++;
+    }
+    // entries the file says to remove (e.g. duplicates from an earlier import)
+    var removed = 0;
+    for (final id in (data['remove'] as List? ?? []).cast<String>()) {
+      if (existingIds.contains(id)) {
+        await TransactionService.deleteTransaction(id);
+        removed++;
+      }
     }
 
     var salaryNote = '';
     final sal = data['salary'] as Map<String, dynamic>?;
-    if (sal != null && ref.read(salarySetupProvider) == null) {
-      final p = (sal['from'] as String).split('-');
+    if (sal != null && (ref.read(salarySetupProvider) == null || sal['replace'] == true)) {
+      DateTime month(String s) {
+        final p = s.split('-');
+        return DateTime(int.parse(p[0]), int.parse(p[1]));
+      }
+      final rates = sal['rates'] is List
+          ? [for (final r in (sal['rates'] as List).cast<Map<String, dynamic>>()) SalaryRate(month(r['from'] as String), (r['amount'] as num).toDouble())]
+          : [SalaryRate(month(sal['from'] as String), (sal['amount'] as num).toDouble())];
+      rates.sort((a, b) => a.from.compareTo(b.from));
       await ref.read(salarySetupProvider.notifier).save(SalarySetup(
             employer: sal['employer'] as String? ?? '',
-            rates: [SalaryRate(DateTime(int.parse(p[0]), int.parse(p[1])), (sal['amount'] as num).toDouble())],
+            rates: rates,
             categoryId: await categoryId('Salary', null),
             accountId: sal['account'] == null ? null : await accountId(sal['account'] as String),
           ));
@@ -90,6 +121,7 @@ class ImportService {
     await ref.read(accountNotifierProvider.notifier).loadAccounts();
     await ref.read(categoryNotifierProvider.notifier).loadCategories();
     await ref.read(transactionProvider.notifier).loadTransactions();
-    return 'Added $added ${added == 1 ? 'entry' : 'entries'}${skipped > 0 ? ', $skipped already there' : ''}.$salaryNote';
+    return 'Added $added ${added == 1 ? 'entry' : 'entries'}'
+        '${updated > 0 ? ', updated $updated' : ''}${removed > 0 ? ', removed $removed' : ''}.$salaryNote';
   }
 }

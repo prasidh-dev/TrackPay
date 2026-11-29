@@ -132,8 +132,37 @@ const starterCategories = <(String, List<String>)>[
   ('Other', []),
 ];
 
+/// The category that holds investments (income in it = money taken back out of an investment).
+bool isInvestmentCategory(String name) => name.toLowerCase().startsWith('invest');
+
+/// Trading profit/loss, charges and gains/losses on selling: a market result, not income or spending.
+bool isTradingCategory(String name) {
+  final n = name.toLowerCase();
+  return n.startsWith('trading') || n.startsWith('gains');
+}
+
 /// Investments get their own colour: not income, not spending.
 const investColor = Color(0xFF6366F1);
+
+// ---------------- accounts ----------------
+
+/// A credit card account (shown as "due" when it holds a balance owed).
+bool isCardAccount(String name) => name.toLowerCase().contains('credit') || name.toLowerCase().contains('card');
+
+/// How often each account was used in the last [days] days (as source or destination).
+Map<String, int> accountUse(Iterable<dynamic> transactions, {int days = 60, Object? type}) {
+  final since = DateTime.now().subtract(Duration(days: days));
+  final use = <String, int>{};
+  for (final t in transactions) {
+    if (t.date.isBefore(since)) continue;
+    if (type != null && t.transactionType != type) continue;
+    final from = t.accountId as String;
+    use[from] = (use[from] ?? 0) + 1;
+    final to = t.toAccountId as String?;
+    if (to != null) use[to] = (use[to] ?? 0) + 1;
+  }
+  return use;
+}
 
 // ---------------- widgets ----------------
 

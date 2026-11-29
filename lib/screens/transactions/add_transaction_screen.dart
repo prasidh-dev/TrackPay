@@ -39,11 +39,15 @@ class AddTransactionScreen extends ConsumerStatefulWidget {
 class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
   final amountCtl = TextEditingController();
   final noteCtl = TextEditingController();
+  final detailsCtl = TextEditingController(); // personal note
+  bool showDetails = false;
   final uuid = const Uuid();
 
   DateTime date = DateTime.now();
   TransactionType type = TransactionType.expense;
   String? accountId;
+  String? toAccountId; // transfers
+  bool accountPicked = false; // you chose the account yourself
   String? categoryId;
   String? sub;
   bool categoryTouched = false;
@@ -59,15 +63,19 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       type = t.transactionType;
       amountCtl.text = _plain(t.amount);
       noteCtl.text = t.note ?? '';
+      detailsCtl.text = t.details ?? '';
+      showDetails = detailsCtl.text.isNotEmpty;
       categoryId = t.categoryId;
       sub = t.subCategoryName;
       accountId = t.accountId;
+      toAccountId = t.toAccountId;
       categoryTouched = true;
     } else {
       type = widget.presetType ?? type;
       categoryId = widget.presetCategoryId;
       categoryTouched = widget.presetCategoryId != null;
       accountId = widget.presetAccountId;
+      accountPicked = widget.presetAccountId != null;
       noteCtl.text = widget.presetNote ?? '';
       _loadLast();
     }
@@ -85,6 +93,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
   void dispose() {
     amountCtl.dispose();
     noteCtl.dispose();
+    detailsCtl.dispose();
     super.dispose();
   }
 
@@ -105,6 +114,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       categoryId = past.first.categoryId;
       sub = past.first.subCategoryName;
       accountId = past.first.accountId;
+      accountPicked = true;
     });
   }
 
@@ -131,6 +141,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       categoryId = t.categoryId;
       sub = t.subCategoryName;
       accountId = t.accountId;
+      accountPicked = true;
       categoryTouched = true;
     });
   }
@@ -208,9 +219,14 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       AppSnackbar.show(context, message: accounts.isEmpty ? 'Add an account first' : 'Pick an account', isError: true);
       return;
     }
+    final transfer = type == TransactionType.transfer;
     final cat = categories.where((c) => c.id == categoryId).firstOrNull;
-    if (cat == null) {
+    if (!transfer && cat == null) {
       AppSnackbar.show(context, message: 'Pick a category', isError: true);
+      return;
+    }
+    if (transfer && (toAccountId == null || toAccountId == acc.id)) {
+      AppSnackbar.show(context, message: 'Pick the account the money went to', isError: true);
       return;
     }
 
@@ -220,9 +236,11 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       transactionType: type,
       amount: amount,
       accountId: acc.id,
-      categoryId: cat.id,
-      subCategoryName: sub,
+      categoryId: transfer ? '' : cat!.id,
+      subCategoryName: transfer ? null : sub,
       note: noteCtl.text.trim(),
+      details: detailsCtl.text.trim().isEmpty ? null : detailsCtl.text.trim(),
+      toAccountId: transfer ? toAccountId : null,
     );
     try {
       final n = ref.read(transactionProvider.notifier);
@@ -257,13 +275,24 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final accounts = ref.watch(accountNotifierProvider);
+    final allTx = ref.watch(transactionProvider);
+    final useAll = accountUse(allTx);
+    final accounts = [...ref.watch(accountNotifierProvider)]..sort((a, b) => (useAll[b.id] ?? 0).compareTo(useAll[a.id] ?? 0));
+    // a new entry starts on the account you use most for this kind of entry
+    if (!editing && !accountPicked && accounts.isNotEmpty) {
+      final useType = accountUse(allTx, type: type);
+      final best = [...accounts]..sort((a, b) => (useType[b.id] ?? 0).compareTo(useType[a.id] ?? 0));
+      accountId = (useType[best.first.id] ?? 0) > 0 ? best.first.id : (accountId ?? accounts.first.id);
+    }
     final categories = ref.watch(categoryNotifierProvider);
     final code = ref.watch(settingsProvider).currency;
     final cs = context.cs;
     final isIncome = type == TransactionType.income;
     final isInvest = type == TransactionType.investment;
-    final accent = isIncome ? context.money.income : (isInvest ? investColor : context.money.expense);
+    final isTransfer = type == TransactionType.transfer;
+    final accent = isIncome
+        ? context.money.income
+        : (isInvest ? investColor : (isTransfer ? cs.onSurfaceVariant : context.money.expense));
     final selectedCat = categories.where((c) => c.id == categoryId).firstOrNull;
     final salary = ref.watch(salaryStatusProvider);
     final suggestions = editing ? <Transaction>[] : _suggestions();
@@ -272,7 +301,9 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(editing ? 'Edit' : (isIncome ? 'Add income' : (isInvest ? 'Add investment' : 'Add expense'))),
+        title: Text(editing
+            ? 'Edit'
+            : (isIncome ? 'Add income' : (isInvest ? 'Add investment' : (isTransfer ? 'Move money' : 'Add expense')))),
         actions: [
           if (editing) IconButton(tooltip: 'Delete', icon: Icon(Icons.delete_outline_rounded, color: context.money.expense), onPressed: _delete),
         ],
@@ -293,9 +324,10 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
           // expense / income
           SegmentedButton<TransactionType>(
             segments: const [
-              ButtonSegment(value: TransactionType.expense, label: Text('Expense'), icon: Icon(Icons.north_east_rounded)),
-              ButtonSegment(value: TransactionType.income, label: Text('Income'), icon: Icon(Icons.south_west_rounded)),
-              ButtonSegment(value: TransactionType.investment, label: Text('Invest'), icon: Icon(Icons.trending_up_rounded)),
+              ButtonSegment(value: TransactionType.expense, label: Text('Expense')),
+              ButtonSegment(value: TransactionType.income, label: Text('Income')),
+              ButtonSegment(value: TransactionType.investment, label: Text('Invest')),
+              ButtonSegment(value: TransactionType.transfer, label: Text('Transfer')),
             ],
             selected: {type},
             showSelectedIcon: false,
@@ -349,7 +381,9 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
             decoration: InputDecoration(
               hintText: isIncome
                   ? 'From? (e.g. March salary)'
-                  : (isInvest ? 'Where? (e.g. Nifty 50 index fund)' : 'What for? (e.g. Red Bull)'),
+                  : (isInvest
+                      ? 'Where? (e.g. Nifty 50 index fund)'
+                      : (isTransfer ? 'Note (e.g. Credit card bill)' : 'What for? (e.g. Red Bull)')),
               prefixIcon: const Icon(Icons.edit_note_rounded),
             ),
           ),
@@ -373,7 +407,8 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
             ),
           ],
 
-          // category
+          // category (not for transfers: money only moves between your accounts)
+          if (!isTransfer) ...[
           _Label('Category'),
           Wrap(spacing: 8, runSpacing: 8, children: [
             for (final c in categories)
@@ -406,21 +441,38 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
             ]),
           ],
 
+          ],
+
           // salary: say what this payment clears
           if (isIncome && salary != null && categoryId == salary.setup.categoryId && !editing) _SalaryHint(salary, code),
 
           // account
-          _Label(isIncome ? 'Received in' : 'Paid from'),
+          _Label(isIncome ? 'Received in' : (isTransfer ? 'From' : 'Paid from')),
           Wrap(spacing: 8, runSpacing: 8, children: [
             for (final a in accounts)
               ChoiceChip(
                 avatar: const Icon(Icons.account_balance_wallet_rounded, size: 16),
                 label: Text(a.accountName),
                 selected: a.id == accountId || (accountId == null && accounts.length == 1),
-                onSelected: (_) => setState(() => accountId = a.id),
+                onSelected: (_) => setState(() {
+                  accountId = a.id;
+                  accountPicked = true;
+                }),
               ),
             ActionChip(avatar: const Icon(Icons.add_rounded, size: 18), label: const Text('Account'), onPressed: _newAccount),
           ]),
+          if (isTransfer) ...[
+            _Label('To'),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final a in accounts.where((a) => a.id != accountId))
+                ChoiceChip(
+                  avatar: const Icon(Icons.account_balance_wallet_rounded, size: 16),
+                  label: Text(a.accountName),
+                  selected: a.id == toAccountId,
+                  onSelected: (_) => setState(() => toAccountId = a.id),
+                ),
+            ]),
+          ],
 
           // when
           _Label('When'),
@@ -442,6 +494,29 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
               onSelected: (_) => _pickDate(),
             ),
           ]),
+
+          // personal note: only for you, opens when you tap the entry
+          const SizedBox(height: 18),
+          if (!showDetails)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() => showDetails = true),
+                icon: const Icon(Icons.sticky_note_2_outlined),
+                label: const Text('Add a personal note'),
+              ),
+            )
+          else ...[
+            _Label('Personal note'),
+            TextField(
+              controller: detailsCtl,
+              autofocus: detailsCtl.text.isEmpty,
+              minLines: 3,
+              maxLines: 8,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(hintText: "Anything to remember, e.g. \"Brother's birthday, he paid half\""),
+            ),
+          ],
         ],
       ),
     );
@@ -470,8 +545,8 @@ class _SalaryHint extends StatelessWidget {
     final oldest = s.oldestPending;
     final text = oldest == null
         ? 'No salary pending. This will count as paid in advance.'
-        : '${money(s.pending, code)} salary pending. This clears the oldest month first '
-            '(${monthNames[oldest.month.month - 1]} ${oldest.month.year}).';
+        : '${money(s.pending, code)} salary pending (oldest: ${monthNames[oldest.month.month - 1]} ${oldest.month.year}). '
+            'This counts for its month first; anything extra clears the oldest unpaid month.';
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(12),

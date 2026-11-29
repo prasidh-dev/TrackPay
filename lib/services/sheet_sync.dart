@@ -25,7 +25,7 @@ const _scopes = [
   'https://www.googleapis.com/auth/drive.file',
 ];
 
-const _txHead = ['id', 'date', 'type', 'amount', 'account', 'category', 'detail', 'note'];
+const _txHead = ['id', 'date', 'type', 'amount', 'account', 'category', 'detail', 'note', 'to account', 'personal note'];
 const _accHead = ['id', 'name', 'openingBalance'];
 const _catHead = ['id', 'name', 'details'];
 const _setHead = ['key', 'value'];
@@ -191,7 +191,7 @@ class SheetSync extends ChangeNotifier {
   Future<bool> _sync(Map<String, String> h) async {
     final base = 'https://sheets.googleapis.com/v4/spreadsheets/$sheetId';
     final got = _check(await http.get(
-      Uri.parse('$base/values:batchGet?ranges=Transactions!A2:H&ranges=Accounts!A2:C&ranges=Categories!A2:C&ranges=Settings!A2:B'
+      Uri.parse('$base/values:batchGet?ranges=Transactions!A2:J&ranges=Accounts!A2:C&ranges=Categories!A2:C&ranges=Settings!A2:B'
           '&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING'),
       headers: h,
     ));
@@ -267,6 +267,8 @@ class SheetSync extends ChangeNotifier {
           catName(t.categoryId),
           t.subCategoryName ?? '',
           t.note ?? '',
+          t.toAccountId == null ? '' : accName(t.toAccountId!),
+          t.details ?? '',
         ];
 
     // transactions: three-way merge
@@ -275,7 +277,7 @@ class SheetSync extends ChangeNotifier {
     final remote = <String, List<Object?>>{};
     for (final r in rTx) {
       if (r.every((c) => _s(c).isEmpty)) continue;
-      final row = [...r, ...List.filled(8 - r.length.clamp(0, 8), '')].take(8).toList();
+      final row = [...r, ...List.filled(10 - r.length.clamp(0, 10), '')].take(10).toList();
       if (_s(row[0]).isEmpty) row[0] = uuid.v4(); // a row typed into the sheet
       remote[_s(row[0])] = row;
     }
@@ -302,6 +304,7 @@ class SheetSync extends ChangeNotifier {
           await box.delete(id);
         } else {
           final type = TransactionType.values.where((v) => v.name == _s(rRow[2]).toLowerCase()).firstOrNull ?? TransactionType.expense;
+          final transfer = type == TransactionType.transfer;
           final date = DateTime.tryParse(_s(rRow[1])) ?? lt?.date ?? DateTime.now();
           await box.put(
             id,
@@ -311,9 +314,11 @@ class SheetSync extends ChangeNotifier {
               transactionType: type,
               amount: _n(rRow[3]),
               accountId: await accId(_s(rRow[4])),
-              categoryId: await catId(_s(rRow[5])),
+              categoryId: transfer ? '' : await catId(_s(rRow[5])),
               subCategoryName: _s(rRow[6]).isEmpty ? null : _s(rRow[6]),
               note: _s(rRow[7]).isEmpty ? null : _s(rRow[7]),
+              toAccountId: transfer ? await accId(_s(rRow[8])) : null,
+              details: _s(rRow[9]).isEmpty ? null : _s(rRow[9]),
             ),
           );
         }
@@ -367,7 +372,7 @@ class SheetSync extends ChangeNotifier {
     _check(await http.post(
       Uri.parse('$base/values:batchClear'),
       headers: h,
-      body: jsonEncode({'ranges': ['Transactions!A1:H', 'Accounts!A1:C', 'Categories!A1:C', 'Settings!A1:B']}),
+      body: jsonEncode({'ranges': ['Transactions!A1:J', 'Accounts!A1:C', 'Categories!A1:C', 'Settings!A1:B']}),
     ));
     _check(await http.post(Uri.parse('$base/values:batchUpdate'), headers: h, body: jsonEncode(write)));
 

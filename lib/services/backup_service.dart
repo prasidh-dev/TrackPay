@@ -89,6 +89,8 @@ class BackupService {
         'amount',
         'sub_category_name',
         'note',
+        'to_account_id',
+        'details',
       ],
       ...transactions.map(
         (t) => [
@@ -100,6 +102,8 @@ class BackupService {
           t.amount.toString(),
           t.subCategoryName ?? '',
           t.note ?? '',
+          t.toAccountId ?? '',
+          t.details ?? '',
         ],
       ),
     ];
@@ -225,6 +229,8 @@ class BackupService {
         categoryId: categoryId,
         subCategoryName: sub,
         note: note,
+        toAccountId: r.length > 8 && r[8].isNotEmpty ? r[8] : null,
+        details: r.length > 9 && r[9].isNotEmpty ? r[9] : null,
       );
       await transactionsBox.put(id, t);
     }

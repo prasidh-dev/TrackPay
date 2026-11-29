@@ -19,6 +19,8 @@ class TransactionTypeAdapter extends TypeAdapter<TransactionType> {
         return TransactionType.expense;
       case 2:
         return TransactionType.investment;
+      case 3:
+        return TransactionType.transfer;
       default:
         return TransactionType.income;
     }
@@ -35,6 +37,9 @@ class TransactionTypeAdapter extends TypeAdapter<TransactionType> {
         break;
       case TransactionType.investment:
         writer.writeByte(2);
+        break;
+      case TransactionType.transfer:
+        writer.writeByte(3);
         break;
     }
   }

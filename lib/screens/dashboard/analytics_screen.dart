@@ -6,7 +6,7 @@ import '../../models/transaction_type.dart';
 import '../../providers/category_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/transaction_provider.dart';
-import '../../ui/kit.dart' show money;
+import '../../ui/kit.dart' show money, isInvestmentCategory, isTradingCategory;
 
 class AnalyticsScreen extends ConsumerStatefulWidget {
   final DateTime? initialMonth;
@@ -69,10 +69,15 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
 
     double monthIncome = 0;
     double monthExpense = 0;
+    // money taken back out of an investment is not income
+    final investCats = {
+      for (final c in categories)
+        if (isInvestmentCategory(c.categoryName) || isTradingCategory(c.categoryName)) c.id
+    };
     for (final t in monthTransactions) {
-      if (t.transactionType == TransactionType.income) {
+      if (t.transactionType == TransactionType.income && !investCats.contains(t.categoryId)) {
         monthIncome += t.amount;
-      } else if (t.transactionType == TransactionType.expense) {
+      } else if (t.transactionType == TransactionType.expense && !investCats.contains(t.categoryId)) {
         monthExpense += t.amount;
       }
     }
@@ -81,7 +86,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
 
     final Map<String, double> expenseByCategory = {};
     for (final t in monthTransactions) {
-      if (t.transactionType != TransactionType.expense) continue;
+      if (t.transactionType != TransactionType.expense || investCats.contains(t.categoryId)) continue;
       expenseByCategory.update(t.categoryId, (value) => value + t.amount,
           ifAbsent: () => t.amount);
     }
@@ -268,11 +273,11 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           final d = t.date;
           if (!d.isBefore(start) && d.isBefore(end)) {
             if (widget.filterType == TransactionType.income) {
-              if (t.transactionType == TransactionType.income) {
+              if (t.transactionType == TransactionType.income && !investCats.contains(t.categoryId)) {
                 monthTotal += t.amount;
               }
             } else {
-              if (t.transactionType == TransactionType.expense) {
+              if (t.transactionType == TransactionType.expense && !investCats.contains(t.categoryId)) {
                 monthTotal += t.amount;
               }
             }

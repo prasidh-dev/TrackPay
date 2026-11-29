@@ -146,18 +146,25 @@ SalaryStatus computeSalary(SalarySetup setup, List<Transaction> all, {DateTime? 
     months.add(SalaryMonth(m, setup.rateFor(m), m.isBefore(current)));
   }
 
+  // Each payment is for one month: paid from the 20th on = that month, before the 20th = the month before
+  // (salary comes at the end of the month or early next month). Anything above that month's salary
+  // goes to the oldest month still unpaid; anything left after that is paid in advance.
   var extra = 0.0;
-  var i = 0;
   for (final p in payments) {
     var left = p.amount;
-    while (left > 0.5 && i < months.length) {
-      final m = months[i];
+    final target = p.date.day >= 20 ? DateTime(p.date.year, p.date.month) : DateTime(p.date.year, p.date.month - 1);
+    void pay(SalaryMonth m) {
       final take = left < m.pending ? left : m.pending;
-      if (take > 0) {
+      if (take > 0.005) {
         m.covered.add((p, take));
         left -= take;
       }
-      if (m.cleared) i++;
+    }
+    final own = months.where((m) => m.month == target).firstOrNull;
+    if (own != null) pay(own);
+    for (final m in months) {
+      if (left <= 0.5) break;
+      if (!m.cleared) pay(m);
     }
     extra += left > 0.5 ? left : 0;
   }

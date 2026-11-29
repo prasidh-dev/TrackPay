@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../models/account.dart';
 import '../../models/category.dart';
 import '../../models/transaction.dart';
 import '../../models/transaction_type.dart';
@@ -31,6 +32,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
   bool searching = false;
   String query = '';
+  bool showStopped = false;
 
   @override
   void initState() {
@@ -118,21 +120,29 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     final monthTx = all.where((t) => t.date.year == month.year && t.date.month == month.month).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
+    final investCats = {for (final c in categories) if (isInvestmentCategory(c.categoryName)) c.id};
+    bool isWithdrawal(Transaction t) => t.transactionType == TransactionType.income && investCats.contains(t.categoryId);
+    final tradingCats = {for (final c in categories) if (isTradingCategory(c.categoryName)) c.id};
+    bool isTrading(Transaction t) => tradingCats.contains(t.categoryId);
     double income = 0, expense = 0, invested = 0;
     for (final t in monthTx) {
+      if (isTrading(t)) continue; // market results are shown with investments, not as income/spending
       switch (t.transactionType) {
         case TransactionType.income:
-          income += t.amount;
+          // money taken back out of an investment is not income
+          isWithdrawal(t) ? invested -= t.amount : income += t.amount;
         case TransactionType.expense:
           expense += t.amount;
         case TransactionType.investment:
           invested += t.amount; // saved, not spent
+        case TransactionType.transfer:
+          break; // between your own accounts
       }
     }
 
     // where the money went this month
     final byCat = <String, double>{};
-    for (final t in monthTx.where((t) => t.transactionType == TransactionType.expense)) {
+    for (final t in monthTx.where((t) => t.transactionType == TransactionType.expense && !isTrading(t))) {
       byCat[t.categoryId] = (byCat[t.categoryId] ?? 0) + t.amount;
     }
     final topCats = byCat.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
@@ -140,25 +150,47 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     // account balances (all time)
     final balances = {for (final a in accounts) a.id: a.openingBalance};
     for (final t in all) {
+      if (t.isTransfer && balances.containsKey(t.toAccountId)) balances[t.toAccountId!] = balances[t.toAccountId!]! + t.amount;
       if (!balances.containsKey(t.accountId)) continue;
       balances[t.accountId] = balances[t.accountId]! + (t.transactionType == TransactionType.income ? t.amount : -t.amount);
     }
 
     // everything invested so far, by kind (Mutual fund / Stocks / FD …)
     final investedByKind = <String, double>{};
-    for (final t in all.where((t) => t.transactionType == TransactionType.investment)) {
+    for (final t in all.where((t) => t.transactionType == TransactionType.investment || isWithdrawal(t))) {
       final k = (t.subCategoryName?.trim().isNotEmpty ?? false) ? t.subCategoryName!.trim() : 'Other';
-      investedByKind[k] = (investedByKind[k] ?? 0) + t.amount;
+      investedByKind[k] = (investedByKind[k] ?? 0) + (isWithdrawal(t) ? -t.amount : t.amount);
     }
+    investedByKind.removeWhere((_, v) => v < 0.5);
+    // all-time trading / selling result (profit +, loss -)
+    final tradingResult = all
+        .where(isTrading)
+        .fold<double>(0, (s, t) => s + (t.transactionType == TransactionType.income ? t.amount : -t.amount));
     final investedTotal = investedByKind.values.fold<double>(0, (a, b) => a + b);
     final kinds = investedByKind.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+
+    // accounts in the order you use them; empty unused ones (e.g. a closed bank) are tucked away
+    final use = accountUse(all);
+    final ordered = [...accounts]..sort((a, b) => (use[b.id] ?? 0).compareTo(use[a.id] ?? 0));
+    bool stopped(Account a) => (use[a.id] ?? 0) == 0 && (balances[a.id] ?? 0).abs() < 1;
+    final active = ordered.where((a) => !stopped(a)).toList();
+    final stoppedAccs = ordered.where(stopped).toList();
+    final shownAccs = showStopped ? ordered : active;
+
+    // net worth: what you have + what you are owed - what you owe
+    final cashAndBank = accounts.where((a) => !isCardAccount(a.accountName)).fold<double>(0, (s, a) => s + (balances[a.id] ?? 0));
+    final cardDue = accounts
+        .where((a) => isCardAccount(a.accountName))
+        .fold<double>(0, (s, a) => s + (-(balances[a.id] ?? 0)).clamp(0, double.infinity));
+    final salaryOwed = ref.watch(salaryStatusProvider)?.pending ?? 0;
+    final netWorth = cashAndBank + investedTotal + salaryOwed - cardDue;
 
     // list, filtered by search, grouped by day
     final q = query.trim().toLowerCase();
     final shown = q.isEmpty
         ? monthTx
         : monthTx.where((t) {
-            final hay = '${t.note ?? ''} ${catById[t.categoryId]?.categoryName ?? ''} ${t.subCategoryName ?? ''} '
+            final hay = '${t.note ?? ''} ${t.details ?? ''} ${catById[t.categoryId]?.categoryName ?? ''} ${t.subCategoryName ?? ''} '
                     '${accById[t.accountId]?.accountName ?? ''} ${t.amount.toStringAsFixed(0)}'
                 .toLowerCase();
             return q.split(RegExp(r'\s+')).every(hay.contains);
@@ -211,6 +243,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ),
             ),
 
+            // net worth
+            if (q.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                  child: _NetWorth(
+                    total: netWorth,
+                    code: code,
+                    parts: [
+                      ('Cash & bank', cashAndBank),
+                      ('Investments', investedTotal),
+                      if (salaryOwed > 0.5) ('Salary owed to you', salaryOwed),
+                      if (cardDue > 0.5) ('Credit card due', -cardDue),
+                    ],
+                  ),
+                ),
+              ),
+
             // month switcher
             SliverToBoxAdapter(
               child: Padding(
@@ -244,18 +294,28 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             SliverToBoxAdapter(child: _SalaryCard(code: code)),
 
             if (accounts.isNotEmpty) ...[
-              const SliverToBoxAdapter(child: SectionTitle('Accounts')),
+              SliverToBoxAdapter(
+                child: SectionTitle('Accounts',
+                    trailing: stoppedAccs.isEmpty
+                        ? null
+                        : TextButton(
+                            onPressed: () => setState(() => showStopped = !showStopped),
+                            child: Text(showStopped ? 'Hide stopped' : 'Show stopped (${stoppedAccs.length})'),
+                          )),
+              ),
               SliverToBoxAdapter(
                 child: SizedBox(
                   height: 86,
                   child: ListView.separated(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     scrollDirection: Axis.horizontal,
-                    itemCount: accounts.length,
+                    itemCount: shownAccs.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 10),
                     itemBuilder: (_, i) {
-                      final a = accounts[i];
+                      final a = shownAccs[i];
                       final bal = balances[a.id] ?? 0;
+                      final card = isCardAccount(a.accountName);
+                      final isStopped = stopped(a);
                       return Container(
                         width: 160,
                         padding: const EdgeInsets.all(14),
@@ -266,7 +326,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
                           Row(children: [
-                            Icon(Icons.account_balance_wallet_rounded, size: 16, color: cs.primary),
+                            Icon(
+                                card
+                                    ? Icons.credit_card_rounded
+                                    : (a.accountName.toLowerCase() == 'cash' ? Icons.payments_rounded : Icons.account_balance_rounded),
+                                size: 16,
+                                color: isStopped ? cs.onSurfaceVariant : cs.primary),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(a.accountName,
@@ -277,9 +342,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           FittedBox(
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerLeft,
-                            child: Text(money(bal, code),
+                            child: Text(card && bal < 0 ? '${money(-bal, code)} due' : (isStopped ? 'Stopped' : money(bal, code)),
                                 style: TextStyle(
-                                    fontSize: 18, fontWeight: FontWeight.w800, color: bal < 0 ? context.money.expense : cs.onSurface)),
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                    color: bal < -0.5 ? context.money.expense : (isStopped ? cs.onSurfaceVariant : cs.onSurface))),
                           ),
                         ]),
                       );
@@ -289,7 +356,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ),
             ],
 
-            if (investedTotal > 0 && q.isEmpty) ...[
+            if ((investedTotal > 0 || tradingResult.abs() > 0.5) && q.isEmpty) ...[
               const SliverToBoxAdapter(child: SectionTitle('Investments')),
               SliverToBoxAdapter(
                 child: Padding(
@@ -331,6 +398,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               Text(money(e.value, code), style: const TextStyle(fontWeight: FontWeight.w800)),
                             ]),
                           ),
+                        if (tradingResult.abs() > 0.5) ...[
+                          const Divider(height: 18),
+                          Row(children: [
+                            Icon(Icons.candlestick_chart_rounded, size: 18, color: cs.onSurfaceVariant),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text('Trading & selling result', style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600))),
+                            Text('${tradingResult >= 0 ? '+' : '−'}${money(tradingResult.abs(), code)}',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: tradingResult >= 0 ? context.money.income : context.money.expense)),
+                          ]),
+                        ],
                       ]),
                     ),
                   ),
@@ -405,6 +484,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         t: t,
                         category: catById[t.categoryId]?.categoryName ?? 'Other',
                         account: accById[t.accountId]?.accountName,
+                        toAccount: t.toAccountId == null ? null : accById[t.toAccountId]?.accountName,
+                        withdrawal: isWithdrawal(t),
                         code: code,
                         onTap: () => _openAdd(t),
                         onDelete: () => _delete(t),
@@ -495,7 +576,7 @@ class _HeroCard extends StatelessWidget {
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Text(money(net.abs(), code), style: const TextStyle(color: fg, fontSize: 36, fontWeight: FontWeight.w900, letterSpacing: -1)),
+          child: Text(money(net.abs().roundToDouble(), code), style: const TextStyle(color: fg, fontSize: 36, fontWeight: FontWeight.w900, letterSpacing: -1)),
         ),
         const SizedBox(height: 14),
         ClipRRect(
@@ -517,12 +598,12 @@ class _HeroCard extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         Row(children: [
-          Expanded(child: _HeroStat(label: 'Income', value: money(income, code), icon: Icons.south_west_rounded, onTap: onIncome)),
+          Expanded(child: _HeroStat(label: 'Income', value: money(income.roundToDouble(), code), icon: Icons.south_west_rounded, onTap: onIncome)),
           const SizedBox(width: 10),
-          Expanded(child: _HeroStat(label: 'Spent', value: money(expense, code), icon: Icons.north_east_rounded, onTap: onExpense)),
+          Expanded(child: _HeroStat(label: 'Spent', value: money(expense.roundToDouble(), code), icon: Icons.north_east_rounded, onTap: onExpense)),
           if (invested > 0) ...[
             const SizedBox(width: 10),
-            Expanded(child: _HeroStat(label: 'Invested', value: money(invested, code), icon: Icons.trending_up_rounded, onTap: onExpense)),
+            Expanded(child: _HeroStat(label: 'Invested', value: money(invested.roundToDouble(), code), icon: Icons.trending_up_rounded, onTap: onExpense)),
           ],
         ]),
       ]),
@@ -544,24 +625,24 @@ class _HeroStat extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(color: Colors.white.withValues(alpha: .18), borderRadius: BorderRadius.circular(10)),
-                child: Icon(icon, color: Colors.white, size: 17),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(label, style: TextStyle(color: Colors.white.withValues(alpha: .75), fontSize: 12)),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(value, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15.5)),
-                  ),
-                ]),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Icon(icon, color: Colors.white.withValues(alpha: .85), size: 15),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(label,
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white.withValues(alpha: .8), fontSize: 12)),
+                ),
+              ]),
+              const SizedBox(height: 4),
+              SizedBox(
+                width: double.infinity,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
+                ),
               ),
             ]),
           ),
@@ -624,7 +705,8 @@ class _DayHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final net = list.fold<double>(0, (s, t) => s + (t.transactionType == TransactionType.income ? t.amount : -t.amount));
+    final net = list.fold<double>(
+        0, (s, t) => s + (t.isTransfer ? 0 : (t.transactionType == TransactionType.income ? t.amount : -t.amount)));
     final cs = context.cs;
     return Padding(
       padding: const EdgeInsets.fromLTRB(22, 14, 22, 8),
@@ -643,10 +725,20 @@ class _DayHeader extends StatelessWidget {
 class _TxTile extends StatelessWidget {
   final Transaction t;
   final String category;
-  final String? account;
+  final String? account, toAccount;
+  final bool withdrawal;
   final String code;
   final VoidCallback onTap, onDelete;
-  const _TxTile({required this.t, required this.category, required this.account, required this.code, required this.onTap, required this.onDelete});
+  const _TxTile({
+    required this.t,
+    required this.category,
+    required this.account,
+    this.toAccount,
+    this.withdrawal = false,
+    required this.code,
+    required this.onTap,
+    required this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -654,12 +746,21 @@ class _TxTile extends StatelessWidget {
     final isIncome = t.transactionType == TransactionType.income;
     final note = t.note?.trim() ?? '';
     final sub = t.subCategoryName?.trim() ?? '';
-    final title = note.isNotEmpty ? note : (sub.isNotEmpty ? sub : category);
-    final meta = [
-      if (t.transactionType == TransactionType.investment) 'Invested',
-      sub.isNotEmpty && title != sub ? '$category › $sub' : category,
-      if (account != null) account!,
-    ].join(' · ');
+    final title = t.isTransfer ? (note.isNotEmpty ? note : 'Transfer') : (note.isNotEmpty ? note : (sub.isNotEmpty ? sub : category));
+    final meta = t.isTransfer
+        ? '${account ?? '?'} → ${toAccount ?? '?'}'
+        : [
+            if (t.transactionType == TransactionType.investment) 'Invested',
+            if (withdrawal) 'Withdrawn',
+            sub.isNotEmpty && title != sub ? '$category › $sub' : category,
+            if (account != null) account!,
+          ].join(' · ');
+    final sign = t.isTransfer ? '' : (isIncome ? '+' : '−');
+    final amountColor = t.isTransfer
+        ? cs.onSurfaceVariant
+        : (withdrawal || t.transactionType == TransactionType.investment)
+            ? investColor
+            : (isIncome ? context.money.income : cs.onSurface);
 
     return Dismissible(
       key: ValueKey('tx_${t.id}'),
@@ -682,23 +783,34 @@ class _TxTile extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Row(children: [
-              CatAvatar(category),
+              t.isTransfer
+                  ? Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(color: cs.surfaceContainerHigh, borderRadius: BorderRadius.circular(14)),
+                      child: Icon(Icons.swap_horiz_rounded, color: cs.onSurfaceVariant),
+                    )
+                  : CatAvatar(category),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                   const SizedBox(height: 2),
-                  Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5)),
+                  Row(children: [
+                    if ((t.details ?? '').isNotEmpty) ...[
+                      Icon(Icons.sticky_note_2_outlined, size: 14, color: cs.primary),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5)),
+                    ),
+                  ]),
                 ]),
               ),
               const SizedBox(width: 8),
               Text(
-                '${isIncome ? '+' : '−'}${money(t.amount, code)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15.5,
-                  color: isIncome ? context.money.income : (t.transactionType == TransactionType.investment ? investColor : cs.onSurface),
-                ),
+                '$sign${money(t.amount, code)}',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5, color: amountColor),
               ),
             ]),
           ),
@@ -759,6 +871,79 @@ class _SalaryCard extends ConsumerWidget {
               Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant),
             ]),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// Everything you own and are owed, minus what you owe.
+class _NetWorth extends StatelessWidget {
+  final double total;
+  final String code;
+  final List<(String, double)> parts;
+  const _NetWorth({required this.total, required this.code, required this.parts});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.cs;
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => showModalBottomSheet(
+          context: context,
+          builder: (_) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Net worth', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 4),
+                Text('What you have and are owed, minus what you owe.', style: TextStyle(color: cs.onSurfaceVariant)),
+                const SizedBox(height: 12),
+                for (final (l, v) in parts)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    child: Row(children: [
+                      Expanded(child: Text(l, style: const TextStyle(fontWeight: FontWeight.w600))),
+                      Text('${v < 0 ? '−' : ''}${money(v.abs().roundToDouble(), code)}',
+                          style: TextStyle(fontWeight: FontWeight.w800, color: v < 0 ? context.money.expense : null)),
+                    ]),
+                  ),
+                const Divider(height: 20),
+                Row(children: [
+                  const Expanded(child: Text('Net worth', style: TextStyle(fontWeight: FontWeight.w900))),
+                  Text(money(total.roundToDouble(), code), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
+                ]),
+                const SizedBox(height: 10),
+                Text("Investments are counted at what you paid, not today's market value.",
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              ]),
+            ),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(color: cs.primaryContainer.withValues(alpha: .6), borderRadius: BorderRadius.circular(13)),
+              child: Icon(Icons.account_balance_wallet_rounded, color: cs.primary, size: 21),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Net worth', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(money(total.roundToDouble(), code), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+                ),
+              ]),
+            ),
+            Icon(Icons.chevron_right_rounded, color: cs.onSurfaceVariant),
+          ]),
         ),
       ),
     );

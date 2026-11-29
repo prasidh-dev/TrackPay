@@ -36,7 +36,6 @@ class SalaryScreen extends ConsumerWidget {
     }
     final due = s.months.where((m) => m.isDue).toList();
     final cleared = due.where((m) => m.cleared).toList();
-    final avgLate = cleared.isEmpty ? null : (cleared.fold<int>(0, (a, m) => a + m.daysLate(DateTime.now())) / cleared.length).round();
 
     void addReceived() => Navigator.push(
           context,
@@ -133,8 +132,6 @@ class SalaryScreen extends ConsumerWidget {
             Expanded(child: _Stat('Received', money(s.received, code))),
             const SizedBox(width: 10),
             Expanded(child: _Stat('Months fully paid', '${cleared.length} of ${due.length}')),
-            const SizedBox(width: 10),
-            Expanded(child: _Stat('Usually paid', avgLate == null ? '—' : (avgLate <= 0 ? 'On time' : '$avgLate days late'))),
           ]),
 
           const SizedBox(height: 8),
@@ -143,7 +140,8 @@ class SalaryScreen extends ConsumerWidget {
 
           const SizedBox(height: 14),
           Text(
-            'Each payment clears the oldest unpaid month first. Income in the "${ref.watch(categoryNotifierProvider).where((c) => c.id == setup.categoryId).firstOrNull?.categoryName ?? 'Salary'}" '
+            'Each payment counts for its own month (paid from the 20th = that month, earlier = the month before). '
+            'Anything extra clears the oldest unpaid month. Income in the "${ref.watch(categoryNotifierProvider).where((c) => c.id == setup.categoryId).firstOrNull?.categoryName ?? 'Salary'}" '
             'category counts as salary.',
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
@@ -213,18 +211,16 @@ class _MonthTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = context.cs;
-    final now = DateTime.now();
     final (pill, color) = !m.isDue && !m.cleared
         ? ('THIS MONTH', cs.onSurfaceVariant)
         : m.cleared
             ? ('PAID', context.money.income)
             : (m.received > 0 ? 'PART PAID' : 'PENDING', _amber);
-    final late = m.daysLate(now);
     final note = m.cleared
-        ? 'Cleared ${_shortDate(m.clearedOn!)}${late > 0 ? ' · $late days after month end' : ''}'
+        ? 'Paid in full on ${_shortDate(m.clearedOn!)}'
         : m.isDue
-            ? 'Waiting $late days · ${money(m.pending, code)} pending'
-            : 'Due after ${monthNames[m.month.month - 1]} ends';
+            ? '${money(m.pending, code)} still to come'
+            : 'Comes at the end of ${monthNames[m.month.month - 1]} or early next month';
 
     return Card(
       child: InkWell(

@@ -29,6 +29,14 @@ class Transaction {
   @HiveField(7)
   final String? note;
 
+  /// Transfers only: the account the money went to ([accountId] is where it came from).
+  @HiveField(8)
+  final String? toAccountId;
+
+  /// A longer private note (the short title is [note]).
+  @HiveField(9)
+  final String? details;
+
   
   Transaction({
     required this.id,
@@ -39,5 +47,9 @@ class Transaction {
     required this.categoryId,
     this.subCategoryName,
     this.note,
+    this.toAccountId,
+    this.details,
   });
+
+  bool get isTransfer => transactionType == TransactionType.transfer;
 }
