@@ -15,6 +15,7 @@ import '../../providers/transaction_provider.dart';
 import '../../services/category_service.dart';
 import '../../services/sheet_sync.dart';
 import '../../ui/kit.dart';
+import '../../ui/tx_list_sheet.dart';
 import '../../salary.dart';
 import '../salary/salary_screen.dart';
 import '../settings/settings_screen.dart';
@@ -435,6 +436,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             amount: e.value,
                             share: expense == 0 ? 0 : e.value / expense,
                             code: code,
+                            onTap: () => showTxListSheet(
+                              context,
+                              ref,
+                              '${catById[e.key]?.categoryName ?? 'Other'} · ${monthNames[month.month - 1]} ${month.year}',
+                              monthTx.where((t) => t.transactionType == TransactionType.expense && t.categoryId == e.key).toList(),
+                            ),
                           ),
                       ]),
                     ),
@@ -557,27 +564,44 @@ class _HeroCard extends StatelessWidget {
     final net = income - expense;
     final spentShare = income <= 0 ? (expense > 0 ? 1.0 : 0.0) : (expense / income).clamp(0.0, 1.0);
     const fg = Colors.white;
+    final saved = net >= 0 && (income > 0 || expense == 0);
+    final rate = income > 0 ? (net / income * 100).round() : 0;
+    // green when you saved, red when you spent more than came in (fixed colours: white text always reads well)
+    final colors = saved ? const [Color(0xFF0E9F6E), Color(0xFF065F46)] : const [Color(0xFFE11D48), Color(0xFF881337)];
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(26),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          // fixed deep emerald in both themes, so white text always reads well
-          colors: [Color(0xFF0E9F6E), Color(0xFF065F46)],
-        ),
-        boxShadow: [BoxShadow(color: const Color(0xFF065F46).withValues(alpha: .35), blurRadius: 24, offset: const Offset(0, 10))],
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
+        boxShadow: [BoxShadow(color: colors.last.withValues(alpha: .35), blurRadius: 24, offset: const Offset(0, 10))],
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(net >= 0 ? 'Saved this month' : 'Overspent this month',
-            style: TextStyle(color: fg.withValues(alpha: .8), fontWeight: FontWeight.w600)),
+        Row(children: [
+          Icon(saved ? Icons.savings_rounded : Icons.warning_amber_rounded, color: fg, size: 18),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(saved ? 'Saved this month' : 'Spent more than came in',
+                style: TextStyle(color: fg.withValues(alpha: .9), fontWeight: FontWeight.w700)),
+          ),
+          if (saved && income > 0 && rate > 0)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              decoration: BoxDecoration(color: Colors.white.withValues(alpha: .2), borderRadius: BorderRadius.circular(20)),
+              child: Text('$rate% saved', style: const TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w800)),
+            ),
+        ]),
         const SizedBox(height: 4),
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Text(money(net.abs().roundToDouble(), code), style: const TextStyle(color: fg, fontSize: 36, fontWeight: FontWeight.w900, letterSpacing: -1)),
+          child: Text('${saved ? '+' : '−'}${money(net.abs().roundToDouble(), code)}',
+              style: const TextStyle(color: fg, fontSize: 36, fontWeight: FontWeight.w900, letterSpacing: -1)),
         ),
+        if (saved && rate >= 20)
+          Text(rate >= 40 ? 'Excellent! Keep it up.' : 'Good going. Every rupee saved counts.',
+              style: TextStyle(color: fg.withValues(alpha: .9), fontSize: 13, fontWeight: FontWeight.w600)),
+        if (!saved)
+          Text('Slow down on spending this month.', style: TextStyle(color: fg.withValues(alpha: .9), fontSize: 13, fontWeight: FontWeight.w600)),
         const SizedBox(height: 14),
         ClipRRect(
           borderRadius: BorderRadius.circular(8),
@@ -598,12 +622,12 @@ class _HeroCard extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         Row(children: [
-          Expanded(child: _HeroStat(label: 'Income', value: money(income.roundToDouble(), code), icon: Icons.south_west_rounded, onTap: onIncome)),
+          Expanded(child: _HeroStat(label: 'Income', value: money(income.roundToDouble(), code), icon: Icons.south_west_rounded, onTap: onIncome, tint: const Color(0xFF22C55E))),
           const SizedBox(width: 10),
-          Expanded(child: _HeroStat(label: 'Spent', value: money(expense.roundToDouble(), code), icon: Icons.north_east_rounded, onTap: onExpense)),
+          Expanded(child: _HeroStat(label: 'Spent', value: money(expense.roundToDouble(), code), icon: Icons.north_east_rounded, onTap: onExpense, tint: const Color(0xFFE11D48))),
           if (invested > 0) ...[
             const SizedBox(width: 10),
-            Expanded(child: _HeroStat(label: 'Invested', value: money(invested.roundToDouble(), code), icon: Icons.trending_up_rounded, onTap: onExpense)),
+            Expanded(child: _HeroStat(label: 'Invested', value: money(invested.roundToDouble(), code), icon: Icons.trending_up_rounded, onTap: onExpense, tint: const Color(0xFFA5B4FC))),
           ],
         ]),
       ]),
@@ -615,11 +639,12 @@ class _HeroStat extends StatelessWidget {
   final String label, value;
   final IconData icon;
   final VoidCallback onTap;
-  const _HeroStat({required this.label, required this.value, required this.icon, required this.onTap});
+  final Color? tint;
+  const _HeroStat({required this.label, required this.value, required this.icon, required this.onTap, this.tint});
 
   @override
   Widget build(BuildContext context) => Material(
-        color: Colors.white.withValues(alpha: .12),
+        color: tint == null ? Colors.white.withValues(alpha: .12) : tint!.withValues(alpha: .55),
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
@@ -654,12 +679,15 @@ class _CatBar extends StatelessWidget {
   final String name;
   final double amount, share;
   final String code;
-  const _CatBar({required this.name, required this.amount, required this.share, required this.code});
+  final VoidCallback? onTap;
+  const _CatBar({required this.name, required this.amount, required this.share, required this.code, this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final s = catStyle(name);
-    return Padding(
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Row(children: [
         CatAvatar(name, size: 38),
@@ -668,7 +696,7 @@ class _CatBar extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Expanded(child: Text(name, style: const TextStyle(fontWeight: FontWeight.w700))),
-              Text(money(amount, code), style: const TextStyle(fontWeight: FontWeight.w800)),
+              Text(money(amount, code), style: TextStyle(fontWeight: FontWeight.w800, color: context.money.expense)),
             ]),
             const SizedBox(height: 6),
             Row(children: [
@@ -693,6 +721,7 @@ class _CatBar extends StatelessWidget {
           ]),
         ),
       ]),
+      ),
     );
   }
 }
@@ -716,7 +745,10 @@ class _DayHeader extends StatelessWidget {
               style: TextStyle(fontSize: 12, letterSpacing: .8, fontWeight: FontWeight.w800, color: cs.onSurfaceVariant)),
         ),
         Text('${net >= 0 ? '+' : '−'}${money(net.abs(), code)}',
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant)),
+            style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: net.abs() < 0.5 ? cs.onSurfaceVariant : (net > 0 ? context.money.income : context.money.expense))),
       ]),
     );
   }
@@ -760,7 +792,7 @@ class _TxTile extends StatelessWidget {
         ? cs.onSurfaceVariant
         : (withdrawal || t.transactionType == TransactionType.investment)
             ? investColor
-            : (isIncome ? context.money.income : cs.onSurface);
+            : (isIncome ? context.money.income : context.money.expense);
 
     return Dismissible(
       key: ValueKey('tx_${t.id}'),

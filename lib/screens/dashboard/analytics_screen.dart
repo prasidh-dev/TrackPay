@@ -7,6 +7,7 @@ import '../../providers/category_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/transaction_provider.dart';
 import '../../ui/kit.dart' show money, isInvestmentCategory, isTradingCategory;
+import '../../ui/tx_list_sheet.dart';
 
 class AnalyticsScreen extends ConsumerStatefulWidget {
   final DateTime? initialMonth;
@@ -202,7 +203,17 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
               ? 0
               : ((amount / totalExpenseForShare) * 100).round();
 
-          return Padding(
+          return InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => showTxListSheet(
+              context,
+              ref,
+              '$name · ${monthLabel(_selectedMonth)}',
+              monthTransactions
+                  .where((t) => t.transactionType == TransactionType.expense && t.categoryId == entry.key)
+                  .toList(),
+            ),
+            child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -222,8 +233,13 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                     const SizedBox(width: 8),
                     Text(
                       formatCurrency(amount),
-                      style: const TextStyle(fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).extension<AppColors>()?.expense,
+                      ),
                     ),
+                    const SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -237,7 +253,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                         .surfaceVariant
                         .withOpacity(0.4),
                     valueColor: AlwaysStoppedAnimation<Color>(
-                      Theme.of(context).colorScheme.primary,
+                      Theme.of(context).extension<AppColors>()?.expense ?? Theme.of(context).colorScheme.primary,
                     ),
                   ),
                 ),
@@ -254,6 +270,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                 ),
               ],
             ),
+          ),
           );
         }).toList(),
       );
@@ -288,6 +305,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           _MonthStat(
             label: monthLabel(date),
             totalExpense: monthTotal,
+            month: start,
           ),
         );
       }
@@ -316,7 +334,22 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
       return Column(
         children: lastSixMonths.map((stat) {
           final barValue = (stat.totalExpense / maxValue).clamp(0.0, 1.0);
-          return Padding(
+          final wantIncome = widget.filterType == TransactionType.income;
+          return InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => showTxListSheet(
+              context,
+              ref,
+              '${wantIncome ? 'Income' : 'Spent'} · ${stat.label}',
+              transactions
+                  .where((t) =>
+                      t.date.year == stat.month.year &&
+                      t.date.month == stat.month.month &&
+                      t.transactionType == (wantIncome ? TransactionType.income : TransactionType.expense) &&
+                      !investCats.contains(t.categoryId))
+                  .toList(),
+            ),
+            child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(
               children: [
@@ -355,6 +388,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                 ),
               ],
             ),
+          ),
           );
         }).toList(),
       );
@@ -534,5 +568,7 @@ class _MonthStat {
   final String label;
   final double totalExpense;
 
-  _MonthStat({required this.label, required this.totalExpense});
+  final DateTime month;
+
+  _MonthStat({required this.label, required this.totalExpense, required this.month});
 }
