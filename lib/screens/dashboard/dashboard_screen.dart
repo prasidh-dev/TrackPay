@@ -94,6 +94,82 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         MaterialPageRoute(builder: (_) => AnalyticsScreen(initialMonth: month, filterType: type)),
       );
 
+  void _options(Transaction t) {
+    final cats = {for (final c in ref.read(categoryNotifierProvider)) c.id: c.categoryName};
+    final note = (t.note ?? '').trim();
+    final title = note.isNotEmpty ? note : (t.isTransfer ? 'Transfer' : (cats[t.categoryId] ?? 'Transaction'));
+    final code = ref.read(settingsProvider).currency;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+            child: Text('$title · ${money(t.amount, code)}',
+                maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Edit'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _openAdd(t);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.copy_rounded),
+            title: const Text('Add again today'),
+            subtitle: const Text('Same amount, category and account'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final copy = Transaction(
+                id: const Uuid().v4(),
+                date: DateTime.now(),
+                transactionType: t.transactionType,
+                amount: t.amount,
+                accountId: t.accountId,
+                categoryId: t.categoryId,
+                subCategoryName: t.subCategoryName,
+                note: t.note,
+                toAccountId: t.toAccountId,
+              );
+              await ref.read(transactionProvider.notifier).addTransaction(copy);
+              if (mounted) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text('Added $title again for today')));
+              }
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, color: context.money.expense),
+            title: Text('Delete', style: TextStyle(color: context.money.expense, fontWeight: FontWeight.w700)),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (d) => AlertDialog(
+                  title: const Text('Delete this transaction?'),
+                  content: Text('$title · ${money(t.amount, code)}'),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: context.money.expense, minimumSize: const Size(0, 44)),
+                      onPressed: () => Navigator.pop(d, true),
+                      child: const Text('Delete'),
+                    ),
+                  ],
+                ),
+              );
+              if (ok == true) _delete(t);
+            },
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+  }
+
   Future<void> _delete(Transaction t) async {
     HapticFeedback.mediumImpact();
     final n = ref.read(transactionProvider.notifier);
@@ -495,7 +571,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         withdrawal: isWithdrawal(t),
                         code: code,
                         onTap: () => _openAdd(t),
-                        onDelete: () => _delete(t),
+                        onOptions: () => _options(t),
                       );
                     },
                   ),
@@ -760,7 +836,7 @@ class _TxTile extends StatelessWidget {
   final String? account, toAccount;
   final bool withdrawal;
   final String code;
-  final VoidCallback onTap, onDelete;
+  final VoidCallback onTap, onOptions;
   const _TxTile({
     required this.t,
     required this.category,
@@ -769,7 +845,7 @@ class _TxTile extends StatelessWidget {
     this.withdrawal = false,
     required this.code,
     required this.onTap,
-    required this.onDelete,
+    required this.onOptions,
   });
 
   @override
@@ -794,23 +870,13 @@ class _TxTile extends StatelessWidget {
             ? investColor
             : (isIncome ? context.money.income : context.money.expense);
 
-    return Dismissible(
-      key: ValueKey('tx_${t.id}'),
-      direction: DismissDirection.endToStart,
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.symmetric(horizontal: 22),
-        decoration: BoxDecoration(color: context.money.expense, borderRadius: BorderRadius.circular(20)),
-        child: const Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.delete_rounded, color: Colors.white),
-          SizedBox(width: 8),
-          Text('Delete', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
-        ]),
-      ),
-      onDismissed: (_) => onDelete(),
-      child: Card(
+    return Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(20),
+          onLongPress: () {
+            HapticFeedback.mediumImpact();
+            onOptions();
+          },
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -847,7 +913,6 @@ class _TxTile extends StatelessWidget {
             ]),
           ),
         ),
-      ),
     );
   }
 }
